@@ -1,0 +1,403 @@
+---
+title: "Hungary-Frogs-FirstPass"
+author: "ZJL"
+date: "2025-05-19"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Brief Methods Summary: Skin swabs of B. variegata and B. bombina were collected in the field at 10 sites, with no species overlap within sites. Microbiota were profiled using 16S rRNA gene amplicon sequencing (primer region?). Sequences denoised using DADA2 and decontammed. Taxonomy was assigned using XX classifier. Further analysis performed in phyloseq and QIIME2 amplicon distribution (v2025.4). 
+
+
+
+```{r Setup}
+library(phyloseq)
+library(vegan)
+library(dplyr)
+library(pairwiseAdonis)
+library(tidyverse)
+library(Biostrings)
+setwd("/Users/zachlewis/Desktop/Frog/QMUL/Hungary_Frogs")
+full.data <- readRDS("hungary_negatives_removed.rds")
+##add tree (alignment of REFSEQs performed in QIIME2 using MAFFT)
+tree <- read_tree("Frog_Qiime/rooted-tree-unzip/rooted-tree.nwk")
+full_w_tree <- merge_phyloseq(full.data, tree)
+
+##find duplicates
+metadata <- as.data.frame(sample_data(full.data))
+#table(metadata$ID)
+##HU18 appears twice
+
+##remove hybrid samples, water samples, duplicate samples, mitochondria-assigned taxa
+pure_frogs <- full_w_tree %>%
+  subset_samples(Species != "Hybrid" & Species != "Water" & 
+                   Sample != "HU18-Pl3") %>%
+  subset_taxa(Family !="Mitochondria")
+
+
+
+
+```
+
+Start off with basic diversity analyses at the ASV level, though it's likely we'll collapse to the genus or family level.
+
+
+ASV level analyses
+```{r}
+
+##first, there's an enormous number of features (~25,000) that appear with <10reads in a single sample. Filter them first. i.e. a feature must have at least 10 reads and appear in more than one sample to be retained. This leaves 5,750 features still considered.
+
+pure_frogs_filtered <- filter_taxa(pure_frogs, function(x) sum(x) > 10 & sum(x > 0) > 1, prune = TRUE)
+
+
+##normalize
+pure_frog_rel <- transform_sample_counts(pure_frogs_filtered, 
+                                         function(x) x / sum(x))
+##first ord
+bray.ord <- ordinate(pure_frog_rel, method = "PCoA", distance = "bray")
+plot_ordination(pure_frog_rel, bray.ord, type = "samples", 
+                color = "Site", shape = "Species") + 
+  theme_bw() + 
+  geom_point(size=3) + ggtitle("Bray-Curtis, PCoA")
+
+##purefrogs testing
+purefrogs_braymatrix <- phyloseq::distance(pure_frog_rel, method = "bray")
+purefrogs_metadata <- as(sample_data(pure_frogs), "data.frame")
+adonis2(purefrogs_braymatrix ~ Site, data = purefrogs_metadata)
+adonis2(purefrogs_braymatrix ~ Species, data = purefrogs_metadata)
+##site p=0.001
+##Species p=0.001
+
+##weighted unifrac
+wunifrac.ord <- ordinate(pure_frog_rel, method = "PCoA", 
+                         distance = "wunifrac")
+plot_ordination(pure_frog_rel, wunifrac.ord, type = "samples", 
+                color = "Site", shape = "Species") + 
+  theme_bw() + 
+  geom_point(size=3) + ggtitle("Weighted Unifrac, PCoA")
+
+##wunifrac testing
+purefrogs_wunifracmatrix <- phyloseq::distance(pure_frog_rel, 
+                                               method = "wunifrac")
+  
+adonis2(purefrogs_wunifracmatrix ~ Site, data = purefrogs_metadata)
+adonis2(purefrogs_wunifracmatrix ~ Species, data = purefrogs_metadata)
+#p=0.001 for both
+
+```
+
+There's rather clear clustering, in the Bray-Curtis ordination, by host species and sample site, although species *appears* more important. Both emerge statistically significant. The clustering is reduced when distances are estimated using weighted unifrac, suggesting that the microbiota across species/sites are phylogenetically similar, if not the same ASVs. However, clustering remains statistically significant by site and species in weighted unifrac distance (PERMANOVA p<0.001)
+
+
+Alpha diversity
+```{r}
+
+alpha_meas = c("Observed", "Shannon")
+
+plot_richness(pure_frogs_filtered, "Species", "Site", 
+                         measures = alpha_meas)
+richness_estimates <- estimate_richness(pure_frogs_filtered, measures = alpha_meas)
+
+richness_estimates$Species <- sample_data(pure_frogs_filtered)$Species
+richness_estimates$Site <- sample_data(pure_frogs_filtered)$Site
+
+wilcox.test(Observed ~ Species, data = richness_estimates) #p = 0.004
+wilcox.test(Shannon ~ Species, data = richness_estimates) #p = 0.0002
+
+
+```
+
+At the ASV level, B. variegata appear to have a more diverse skin microbiome. 
+
+Repeating at Genus
+```{r}
+
+pure_frog_genus <- tax_glom(pure_frogs_filtered, taxrank = "Genus", NArm = FALSE)
+
+##normalize
+genus_rel <- transform_sample_counts(pure_frog_genus, 
+                                         function(x) x / sum(x))
+##first ord
+bray.ord <- ordinate(genus_rel, method = "PCoA", distance = "bray")
+plot_ordination(genus_rel, bray.ord, type = "samples", 
+                color = "Site", shape = "Species") + 
+  theme_bw() + 
+  geom_point(size=3) + ggtitle("Bray-Curtis, PCoA, Genus")
+
+##purefrogs testing
+genus_braymatrix <- phyloseq::distance(genus_rel, method = "bray")
+purefrogs_metadata <- as(sample_data(pure_frogs), "data.frame")
+adonis2(genus_braymatrix ~ Site, data = purefrogs_metadata)
+adonis2(genus_braymatrix ~ Species, data = purefrogs_metadata)
+##site p=0.001
+##Species p=0.001
+
+##weighted unifrac
+wunifrac.ord <- ordinate(genus_rel, method = "PCoA", 
+                         distance = "wunifrac")
+plot_ordination(genus_rel, wunifrac.ord, type = "samples", 
+                color = "Site", shape = "Species") + 
+  theme_bw() + 
+  geom_point(size=3) + ggtitle("Weighted Unifrac, PCoA, Genus")
+
+##wunifrac testing
+genus_wunifracmatrix <- phyloseq::distance(genus_rel, 
+                                               method = "wunifrac")
+  
+adonis2(genus_wunifracmatrix ~ Site, data = purefrogs_metadata)
+adonis2(genus_wunifracmatrix ~ Species, data = purefrogs_metadata)
+#p=0.001 for both
+
+
+
+##generating a taxonomic table showing the lowest possible rank if not genus.
+
+tax <- as.data.frame(tax_table(pure_frog_genus))
+
+sum(is.na(tax$Genus))
+
+#renames "NAs" to the f__ + family 
+tax$Genus_clean <- ifelse(
+  is.na(tax$Genus) | tax$Genus == "",
+  paste0("f__", tax$Family),
+  tax$Genus
+)
+
+#put the new cleaned column and replace the old one
+tax_table(pure_frog_genus)[, "Genus"] <- tax$Genus_clean
+
+```
+
+Results replicated when clustered to genus level. Significant beta diversity clustering by both host species and collection site, which are confounded.  
+
+
+Core microbiome definitions are generally arbitrary and kind of inaccurate, and researchers disagree, philosophically, on what *should* constitute a core microbiome. Some lines of logic come through: occupancy- (prevalence-) based methods, rather than abundance-based methods of estimating core are more reliable, because rare (low abundance) taxa can be important. 
+
+Here, I've arbitrarily set, at the genus level, a minimum prevalence of 30% and a minimum abundance of 0.01%. This maximizes prevalence-based selection while still filtering out some ultra-rare taxa, that are likely to be difficult to isolate anyways. 
+Defining core
+```{r}
+
+##first, split the species up - each species will have its own core defined.
+##we'll be messing up the tree, so remove that first. 
+
+tree_removal <- merge_phyloseq(otu_table(pure_frog_genus), 
+                               tax_table(pure_frog_genus), 
+                               sam_data(pure_frog_genus))
+
+bombina <- tree_removal %>%
+  subset_samples(Species == "B. bombina")
+variegata <- tree_removal %>%
+  subset_samples(Species == "B. variegata")
+
+##pruning taxa
+variegata_core <- filter_taxa(variegata, function(x) sum(x >= 0.001) >= (0.3 * length(x)), TRUE) # argument: number of occurrences of x > 0.001 must be greater than 0.3 * #number of samples
+
+#convert back to relative
+variegata_core_rel <- transform_sample_counts(variegata_core, 
+                                              function(x) x / sum(x))
+
+bombina_core <- filter_taxa(bombina, function(x) sum(x > 0.001) >= (0.3 * length(x)), TRUE)
+bombina_core_rel <- transform_sample_counts(bombina_core, 
+                                              function(x) x / sum(x))
+##this is still ~200-250 taxa 
+
+##converting to top 20 taxa
+
+bombina_genus_abund <- taxa_sums(bombina_core_rel)
+bombina_top_genera <- names(sort(bombina_genus_abund, decreasing = TRUE))[1:20]
+
+#everything else is "other"
+bombina_t20_tax <- as.data.frame(tax_table(bombina_core_rel))
+bombina_t20_tax$Genus <- ifelse(taxa_names(bombina_core_rel) %in% bombina_top_genera, bombina_t20_tax$Genus, 
+                       "Other") #labels everything in bombina tax table "Other" if it doesn't appear in bombina_top_genera
+
+#new t20 physeq Replace tax_table
+bombina_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(bombina_t20_tax)),
+                               otu_table(bombina_core_rel), 
+                               sample_data(bombina_core_rel))
+
+plot_bar(bombina_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + ggtitle("Bombina, 30%p 0.1%ab")
+
+
+##converting to top 20 taxa
+variegata_genus_abund <- taxa_sums(variegata_core_rel)
+variegata_top_genera <- names(sort(variegata_genus_abund, decreasing = TRUE))[1:20]
+
+#everything else is "other"
+variegata_t20_tax <- as.data.frame(tax_table(variegata_core_rel))
+variegata_t20_tax$Genus <- ifelse(taxa_names(variegata_core_rel) %in% variegata_top_genera, variegata_t20_tax$Genus, "Other")
+
+#new t20 physeq Replace tax_table
+variegata_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(variegata_t20_tax)), 
+                               otu_table(variegata_core_rel), 
+                               sample_data(variegata_core_rel))
+
+plot_bar(variegata_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + 
+  ggtitle("Variegata, 30%p 0.1%ab")
+
+
+
+
+
+```
+
+Core microbiome members that are in line with other studies and should be pursued for fish probe/isolation: Acinetobacter, Chryseobacterium, Bacillaceae, Enterococcus, Comamonadaceae, Pseudomonas, Sphingomonas
+
+Potentially spurious finds: Aphanizomenon (raft-forming cyanobacteria), clostridium (obligate anaerobe), lachnospiraceae (obligate anaerobe), halomonas (halophile)
+
+Agnostic finds: Caldalkalibacillus, Klebsiella (K. pneumonia infected frogs in a farm once), Lautropia (observed in wild american frogs in one study); Everything left is potentially soil, water, or host-associated. 
+
+Stricter core
+```{r}
+##first, split the species up - each species will have its own core defined.
+##we'll be messing up the tree, so remove that first. 
+
+tree_removal <- merge_phyloseq(otu_table(pure_frog_genus), 
+                               tax_table(pure_frog_genus), 
+                               sam_data(pure_frog_genus))
+
+bombina <- tree_removal %>%
+  subset_samples(Species == "B. bombina")
+variegata <- tree_removal %>%
+  subset_samples(Species == "B. variegata")
+
+##pruning taxa
+variegata_core <- filter_taxa(variegata, function(x) sum(x >= 0.0001) >= (0.5 * length(x)), TRUE) # argument: number of occurrences of x > 0.0001 must be greater than 0.5 * #number of samples
+
+#convert back to relative
+variegata_core_rel <- transform_sample_counts(variegata_core, 
+                                              function(x) x / sum(x))
+
+bombina_core <- filter_taxa(bombina, function(x) sum(x > 0.0001) >= (0.5 * length(x)), TRUE)
+bombina_core_rel <- transform_sample_counts(bombina_core, 
+                                              function(x) x / sum(x))
+##this is still ~200-250 taxa 
+
+##converting to top 20 taxa
+
+bombina_genus_abund <- taxa_sums(bombina_core_rel)
+bombina_top_genera <- names(sort(bombina_genus_abund, decreasing = TRUE))[1:20]
+
+#everything else is "other"
+bombina_t20_tax <- as.data.frame(tax_table(bombina_core_rel))
+bombina_t20_tax$Genus <- ifelse(taxa_names(bombina_core_rel) %in% bombina_top_genera, bombina_t20_tax$Genus, 
+                       "Other") #labels everything in bombina tax table "Other" if it doesn't appear in bombina_top_genera
+
+#new t20 physeq Replace tax_table
+bombina_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(bombina_t20_tax)),
+                               otu_table(bombina_core_rel), 
+                               sample_data(bombina_core_rel))
+
+plot_bar(bombina_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + ggtitle("Bombina, 50%p 0.01%ab")
+
+
+##converting to top 20 taxa
+variegata_genus_abund <- taxa_sums(variegata_core_rel)
+variegata_top_genera <- names(sort(variegata_genus_abund, decreasing = TRUE))[1:20]
+
+#everything else is "other"
+variegata_t20_tax <- as.data.frame(tax_table(variegata_core_rel))
+variegata_t20_tax$Genus <- ifelse(taxa_names(variegata_core_rel) %in% variegata_top_genera, variegata_t20_tax$Genus, "Other")
+
+#new t20 physeq Replace tax_table
+variegata_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(variegata_t20_tax)), 
+                               otu_table(variegata_core_rel), 
+                               sample_data(variegata_core_rel))
+
+plot_bar(variegata_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + 
+  ggtitle("Variegata, 50%p 0.01%ab")
+
+
+
+
+
+
+
+
+```
+Even stricter
+```{r}
+##first, split the species up - each species will have its own core defined.
+##we'll be messing up the tree, so remove that first. 
+
+tree_removal <- merge_phyloseq(otu_table(pure_frog_genus), 
+                               tax_table(pure_frog_genus), 
+                               sam_data(pure_frog_genus))
+
+bombina <- tree_removal %>%
+  subset_samples(Species == "B. bombina")
+variegata <- tree_removal %>%
+  subset_samples(Species == "B. variegata")
+
+##pruning taxa
+variegata_core <- filter_taxa(variegata, function(x) sum(x >= 0.0001) >= (0.6 * length(x)), TRUE) # argument: number of occurrences of x > 0.0001 must be greater than 0.6 * #number of samples
+
+#convert back to relative
+variegata_core_rel <- transform_sample_counts(variegata_core, 
+                                              function(x) x / sum(x))
+
+bombina_core <- filter_taxa(bombina, function(x) sum(x > 0.0001) >= (0.6 * length(x)), TRUE)
+bombina_core_rel <- transform_sample_counts(bombina_core, 
+                                              function(x) x / sum(x))
+##this is still ~200-250 taxa 
+
+##converting to top 20 taxa
+
+bombina_genus_abund <- taxa_sums(bombina_core_rel)
+bombina_top_genera <- names(sort(bombina_genus_abund, decreasing = TRUE))[1:25]
+
+#everything else is "other"
+bombina_t20_tax <- as.data.frame(tax_table(bombina_core_rel))
+bombina_t20_tax$Genus <- ifelse(taxa_names(bombina_core_rel) %in% bombina_top_genera, bombina_t20_tax$Genus, 
+                       "Other") #labels everything in bombina tax table "Other" if it doesn't appear in bombina_top_genera
+
+#new t20 physeq Replace tax_table
+bombina_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(bombina_t20_tax)),
+                               otu_table(bombina_core_rel), 
+                               sample_data(bombina_core_rel))
+
+plot_bar(bombina_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + 
+  ggtitle("Bombina, 60%p 0.01%ab") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+
+##converting to top 20 taxa
+variegata_genus_abund <- taxa_sums(variegata_core_rel)
+variegata_top_genera <- names(sort(variegata_genus_abund, decreasing = TRUE))[1:25]
+
+#everything else is "other"
+variegata_t20_tax <- as.data.frame(tax_table(variegata_core_rel))
+variegata_t20_tax$Genus <- ifelse(taxa_names(variegata_core_rel) %in% variegata_top_genera, variegata_t20_tax$Genus, "Other")
+
+#new t20 physeq Replace tax_table
+variegata_t20_core_rel <- merge_phyloseq(tax_table(as.matrix(variegata_t20_tax)), 
+                               otu_table(variegata_core_rel), 
+                               sample_data(variegata_core_rel))
+
+plot_bar(variegata_t20_core_rel, fill = "Genus") + 
+  facet_wrap(~ Species, scales = "free_x") + 
+  ggtitle("Variegata, 60%p 0.01%ab") + 
+  theme(axis.text.x = element_text(angle = 90, hjust = 1))
+
+```
+Isolation candidates: 
+B. bombina: Acinetobacter, Caldalkalibacillus Chryseobacterium, Enterococcus, Comamonadaceae, "Halomonas?", potentially Lautropia, Neobacillus, Sphingomonas, Staphylococcus, Pseudomonas
+B. variegata: Acinetobacter, Caldalkalibacillus, Corynebacterirum, Bacillaceae, Comamonadaceae, Neobacillus, Nesterenkonia, Noicardioides, Pseudomonas, Pseudarthrobacter, Sphingomonas
+
+
+Screening criteria: EITHER: 1) of interest based on literature, or 2) aerobic or facultative, isolable at mesophilic conditionts using R2A, non-photosynthetic. 
+
+
+
+
+
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
